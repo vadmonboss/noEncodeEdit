@@ -57,9 +57,16 @@ fn range(spec: &ExportSpec, frag: &FragmentSpec) -> (f64, f64) {
     (s.max(0.0), frag.end)
 }
 
+/// Joining parts that start in different videos needs the parameter sets in
+/// the stream of every part, so all of them go through `build_video`.
+fn joined(spec: &ExportSpec) -> bool {
+    spec.merge_path.is_some() && has_video(spec) && !spec.inserts.is_empty()
+}
+
 pub fn needed(spec: &ExportSpec, frag: &FragmentSpec) -> bool {
     let (s, e) = range(spec, frag);
-    (has_video(spec) && spec.inserts.iter().any(|i| overlaps(i.start, i.end, s, e)))
+    joined(spec)
+        || (has_video(spec) && spec.inserts.iter().any(|i| overlaps(i.start, i.end, s, e)))
         || spec.tracks.iter().any(|t| t.edits.iter().any(|x| overlaps(x.start, x.end, s, e)))
 }
 
@@ -311,7 +318,7 @@ fn build_video(
     let mut inserts: Vec<_> = spec.inserts.iter().filter(|i| overlaps(i.start, i.end, s, e)).collect();
     // Untouched video goes straight from the source into the final file, except
     // from MPEG-TS, where only `copy_piece` cuts at the exact keyframe.
-    if inserts.is_empty() && !(spec.combined_seek && s > EPS) {
+    if inserts.is_empty() && !joined(spec) && !(spec.combined_seek && s > EPS) {
         return Ok(None);
     }
     inserts.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -633,7 +640,27 @@ mod tests {
                 assert!((hz - freq).abs() < 15.0 && rms > 500.0, "{name}: {hz} Hz at {at}, rms {rms}");
             }
         }
+
+        // Montage whose second part begins inside the insert.
+        let joined = format!("joined.{out_ext}");
+        let mut m2 = spec.clone();
+        m2.merge_path = Some(full(&joined));
+        m2.fragments = vec![frag(0.0, 2.0), frag(5.0, 9.0), frag(12.0, 14.0)];
+        m2.fragments.iter_mut().for_each(|f| {
+            f.start += d;
+            f.video_start += d;
+            f.end += d;
+        });
+        crate::ff::export(&paths, &Job::default(), &m2, |_| {}).unwrap();
+        let j = frames(&paths, &joined, &dir);
+        assert!((j.len() as i64 - 240).abs() <= 8, "{name}: joined {} frames", j.len());
+        let known: HashSet<_> = m.iter().chain(&i).map(|x| &x.1).collect();
+        assert!(j.iter().all(|x| known.contains(&x.1)), "{name}: broken frame in montage");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn frag(start: f64, end: f64) -> FragmentSpec {
+        FragmentSpec { start, end, video_start: start, out_path: String::new(), seek_margin: 0.2 }
     }
 
     const X264: &[&str] = &["-c:v", "libx264", "-bf", "3", "-sc_threshold", "0"];

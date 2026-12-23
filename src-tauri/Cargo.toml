@@ -1,6 +1,6 @@
 [package]
 name = "noencodeedit"
-version = "1.0.0"
+version = "1.1.0"
 description = "noEncodeEdit — lossless video trimming and audio track editing"
 authors = ["vadmonboss"]
 license = "GPL-3.0-or-later"

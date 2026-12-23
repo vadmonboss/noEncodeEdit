@@ -1,7 +1,7 @@
 {
   "name": "noencodeedit",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Lightweight, fast lossless video trimmer and audio-track editor for Windows (FFmpeg stream copy).",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -17,7 +17,6 @@
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
-    "@fontsource-variable/nunito": "^5.3.0",
     "@tauri-apps/api": "^2.12.2",
     "@tauri-apps/plugin-dialog": "^2.8.1",
     "lucide-react": "^1.55.0",

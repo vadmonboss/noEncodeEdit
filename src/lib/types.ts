@@ -94,6 +94,27 @@ export interface Fragment {
   label: string;
 }
 
+/** Part of another video shown instead of the main picture. */
+export interface VideoInsert {
+  id: string;
+  filePath: string;
+  streamIndex: number;
+  start: number;
+  /** Always a keyframe of the main video (or its end). */
+  end: number;
+  /** First shown frame in the insert's own file (a keyframe). */
+  srcIn: number;
+}
+
+/** A region of an audio track replaced by silence or by another sound. */
+export interface AudioEdit {
+  id: string;
+  trackId: string;
+  start: number;
+  end: number;
+  clip: { filePath: string; streamIndex: number; srcIn: number } | null;
+}
+
 export interface Waveform {
   pps: number;
   peaks: Uint8Array;

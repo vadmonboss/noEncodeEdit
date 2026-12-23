@@ -1,4 +1,5 @@
 import { engine } from "./engine";
+import { deleteSelection, hasEdits } from "./edits";
 import { get, redo, set, undo } from "./store";
 import {
   deleteFragment,
@@ -55,7 +56,7 @@ export function installHotkeys() {
         redo();
       } else if (code === "KeyE") {
         e.preventDefault();
-        if (s.fragments.some((f) => f.end !== null)) set({ exportOpen: true });
+        if (s.fragments.some((f) => f.end !== null) || hasEdits(s)) set({ exportOpen: true });
       } else if (key === "ArrowLeft") {
         e.preventDefault();
         void jumpKeyframe(-1);
@@ -134,10 +135,10 @@ export function installHotkeys() {
       case "Delete":
       case "Backspace":
         e.preventDefault();
-        deleteFragment();
+        if (!deleteSelection()) deleteFragment();
         return;
       case "Escape":
-        set({ activeId: null });
+        set({ activeId: null, activeEdit: null, audioSel: null });
         return;
     }
   };

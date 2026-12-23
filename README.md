@@ -45,6 +45,8 @@ highlight from a 2-hour 1080p60 recording is saved in a few seconds, bit-for-bit
 | 📚 **Multiple fragments** | Mark any number of In/Out pairs, rename, fine-tune, preview or delete them in a list; full undo/redo |
 | 📦 **Batch export** | All fragments as separate files into a folder of your choice, with a file-name template (`{name}`, `{n}`, `{label}`, `{in}`, `{out}`) |
 | 🔗 **Merge mode** | Join all fragments into a single file, still without re-encoding |
+| 🎬 **Video inserts** | Lay a piece of another video over the main one, still without re-encoding. It has to have the same codec, resolution and pixel format |
+| ✏️ **Audio in pieces** | Drag across an audio track to select a range, then delete the sound there or put another file in its place |
 | 🎧 **Audio tracks** | Enable/disable, reorder, set language and title; add external audio as a new track or as a replacement |
 | ⏱️ **Audio offset** | Shift external audio in milliseconds or drag it on the timeline |
 | ✅ **Compatibility check** | Before export FFmpeg does a dry run with the chosen container. If a track doesn't fit (e.g. AAC in WebM) you're told which one and offered MKV or to disable it |
@@ -82,7 +84,8 @@ runtime (built into Windows 11 and present on up-to-date Windows 10; the install
 1. **Open** a video (button, <kbd>Ctrl</kbd>+<kbd>O</kbd> or drag & drop onto the window).
 2. Scrub to the start of a moment and press <kbd>I</kbd>, then to its end and press <kbd>O</kbd>. Repeat for every clip you want.
 3. Toggle the audio tracks you want to keep. Drop an extra audio file onto the window to add or replace a track.
-4. Press **Export** (<kbd>Ctrl</kbd>+<kbd>E</kbd>), pick a folder and a format — done.
+4. To cover part of the picture with another video, press **Insert video**. To cut or replace a bit of sound, drag across an audio track.
+5. Press **Export** (<kbd>Ctrl</kbd>+<kbd>E</kbd>), pick a folder and a format — done.
 
 ### Keyboard shortcuts
 
@@ -97,7 +100,7 @@ runtime (built into Windows 11 and present on up-to-date Windows 10; the install
 | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | Previous / next keyframe |
 | <kbd>↑</kbd> / <kbd>↓</kbd> | Previous / next mark |
 | <kbd>[</kbd> / <kbd>]</kbd> | Go to selected fragment's start / end |
-| <kbd>Del</kbd> | Delete selected fragment |
+| <kbd>Del</kbd> | Delete the selected fragment, insert or sound |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> | Undo / redo |
 | <kbd>+</kbd> / <kbd>−</kbd> / <kbd>\\</kbd> | Zoom timeline in / out / fit |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save project |
@@ -119,6 +122,10 @@ Good to know:
 - The end of a clip may include one or two extra frames because of B-frame reordering.
 - Audio may start a few tens of milliseconds before the first video frame (B-frame decode delay); MPEG-TS sources can
   show up to ~0.25 s.
+- An insert ends on a keyframe of the main video, and a join may land a frame or two early. Only the picture is
+  inserted, the sound of the inserted file isn't.
+- When you edit audio in pieces, only the silence and, if its format differs from the track's, the added sound are
+  encoded. The rest of the track is copied.
 - Container quirks are handled for you: FFmpeg's seek heuristics for B-frame video in MKV/FLV/AVI are compensated,
   MPEG-TS uses timestamp-based keyframe selection, and missing timestamps in AVI are regenerated.
 
@@ -140,6 +147,7 @@ Project layout:
 
 - `src/` — UI (React + TypeScript): `controller.ts` (app logic), `engine.ts` (preview playback), `components/`, `i18n.ts`
 - `src-tauri/src/ff.rs` — everything FFmpeg/ffprobe: probing, keyframes, waveforms, preview proxies, export, compatibility check
+- `src-tauri/src/compose.rs` — inserts and audio edits: cutting pieces and joining them
 - `src-tauri/src/media_server.rs` — tiny localhost HTTP server with Range support that feeds the built-in player
 - `scripts/` — FFmpeg download, icon rendering and release packaging
 
@@ -156,4 +164,4 @@ noEncodeEdit is free software released under the **GNU General Public License v3
   The license text ships next to the binaries as `ffmpeg/FFMPEG-LICENSE.txt`.
 - **Tauri**, **React**, **Zustand** — MIT / Apache-2.0
 - **Lucide** icons — ISC
-- **Nunito** and **JetBrains Mono** fonts — SIL Open Font License 1.1
+- **JetBrains Mono** font — SIL Open Font License 1.1

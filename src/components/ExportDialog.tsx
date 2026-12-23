@@ -12,6 +12,7 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
+import { hasEdits } from "../edits";
 import { get, set, sortedFragments, toast, useStore } from "../store";
 import { useT } from "../i18n";
 import { actualStart, actualStartSync, knownKeyframes } from "../controller";
@@ -60,19 +61,19 @@ function renderName(template: string, media: MediaFile, f: Fragment | null, n: n
   return sanitize(out) || `${stem(media.path)}_${pad}`;
 }
 
-function buildTracks(tracks: Track[]): { inputs: string[]; specs: ExportSpec["tracks"]; media?: undefined } {
+function buildTracks(tracks: Track[]): { inputs: string[]; specs: ExportSpec["tracks"]; inserts: ExportSpec["inserts"] } {
   const s = get();
   const enabled = tracks.filter((x) => x.enabled);
   const inputs = [s.media!.path];
   const firstAudio = enabled.find((x) => x.kind === "audio");
+  const inputFor = (path: string) => {
+    const at = inputs.indexOf(path, 1);
+    return at > 0 ? at : inputs.push(path) - 1;
+  };
   const specs = enabled.map((x) => {
     let input = 0;
     if (x.source === "external") {
-      input = inputs.indexOf(x.filePath);
-      if (input < 0) {
-        inputs.push(x.filePath);
-        input = inputs.length - 1;
-      }
+      input = inputFor(x.filePath);
     }
     const ext = x.source === "external";
     const language = ext ? x.language || null : x.language !== x.origLanguage ? x.language || "und" : null;
@@ -85,9 +86,23 @@ function buildTracks(tracks: Track[]): { inputs: string[]; specs: ExportSpec["tr
       language,
       title,
       default: x.id === firstAudio?.id,
+      edits: s.audioEdits
+        .filter((e) => e.trackId === x.id)
+        .map((e) => ({
+          start: e.start,
+          end: e.end,
+          clip: e.clip && { input: inputFor(e.clip.filePath), streamIndex: e.clip.streamIndex, srcIn: e.clip.srcIn },
+        })),
     };
   });
-  return { inputs, specs };
+  const inserts = s.inserts.map((i) => ({
+    input: inputFor(i.filePath),
+    streamIndex: i.streamIndex,
+    start: i.start,
+    end: i.end,
+    srcIn: i.srcIn,
+  }));
+  return { inputs, specs, inserts };
 }
 
 export default function ExportDialog() {
@@ -115,8 +130,13 @@ export default function ExportDialog() {
     set({ exportOpen: false });
   };
 
-  const complete = useMemo(() => sortedFragments(fragments).filter((f) => f.end !== null), [fragments]);
-  const drafts = fragments.length - complete.length;
+  const complete = useMemo(() => {
+    const done = sortedFragments(fragments).filter((f) => f.end !== null);
+    // Nothing marked, but the timeline was edited: export all of it.
+    if (done.length === 0 && hasEdits()) return [{ id: "whole", start: 0, end: media.duration, label: "" }];
+    return done;
+  }, [fragments, media]);
+  const drafts = fragments.filter((f) => f.end === null).length;
   const enabled = tracks.filter((x) => x.enabled);
   const hasVideoOut = enabled.some((x) => x.kind === "video");
   const container: ContainerInfo = resolveContainer(settings.container, media, hasVideoOut);
@@ -199,7 +219,7 @@ export default function ExportDialog() {
 
   async function run() {
     const outPaths = await resolvePaths();
-    const { inputs, specs } = buildTracks(get().tracks);
+    const { inputs, specs, inserts } = buildTracks(get().tracks);
     const frags = [];
     for (let i = 0; i < complete.length; i++) {
       const f = complete[i];
@@ -220,6 +240,7 @@ export default function ExportDialog() {
       faststart: settings.faststart,
       mergePath: merge ? outPaths[0] : null,
       ...seekQuirks(media),
+      inserts,
     };
     const jobId = newJobId("export");
     jobRef.current = jobId;

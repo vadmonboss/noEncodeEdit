@@ -15,6 +15,8 @@ import {
   ZoomOut,
   AudioLines,
   FileAudio,
+  Clapperboard,
+  Music2,
   ArrowUp,
   ArrowDown,
   Trash2,
@@ -42,6 +44,8 @@ import { formatTime } from "../lib/time";
 import { resolveContainer, staticCompatible, trackLabel } from "../lib/media";
 import type { Fragment, Track, Waveform } from "../lib/types";
 import { MenuButton, Switch } from "./ui";
+import { AudioRegions, EditBar, InsertLane, startAudioSelection } from "./EditLayer";
+import { pickAudioClip, pickInsert } from "../edits";
 
 const HEAD_W = 300;
 
@@ -50,6 +54,7 @@ const HEAD_W = 300;
 // ---------------------------------------------------------------------------
 
 interface Colors {
+  clip: string;
   wave: string;
   waveOff: string;
   kf: string;
@@ -58,12 +63,13 @@ interface Colors {
   text3: string;
 }
 
-function useColors(): Colors {
+export function useColors(): Colors {
   const theme = useStore((s) => s.theme);
   return useMemo(() => {
     const cs = getComputedStyle(document.documentElement);
     const v = (n: string) => cs.getPropertyValue(n).trim();
     return {
+      clip: v("--clip-wave"),
       wave: v("--wave"),
       waveOff: v("--wave-off"),
       kf: v("--kf"),
@@ -75,7 +81,7 @@ function useColors(): Colors {
   }, [theme]);
 }
 
-function setupCanvas(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+export function setupCanvas(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -147,7 +153,7 @@ export default function Timeline() {
   const onLanesPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
-    if (target.closest(".handle, .flag, .lane-bar.ext, .body")) return;
+    if (target.closest(".handle, .flag, .body, .block")) return;
     e.preventDefault();
     const el = lanesRef.current!;
     el.setPointerCapture(e.pointerId);
@@ -200,6 +206,9 @@ export default function Timeline() {
     if (x.kind === "audio") audioNums.set(x.id, ++an);
     if (x.kind === "subtitle") audioNums.set(x.id, ++sn);
   }
+  const firstAudio = tracks.some((x) => x.kind === "audio");
+  const hasSelection = useStore((s) => s.audioSel !== null);
+  const hasInserts = useStore((s) => s.inserts.length > 0);
   const hasVideo = tracks.some((x) => x.kind === "video" && x.source === "main");
 
   return (
@@ -216,8 +225,21 @@ export default function Timeline() {
                 : "Alt"}
           </span>
         )}
+        <EditBar />
         <div className="spacer" />
-        <span className="mono faint" style={{ fontSize: 12, minWidth: 96, textAlign: "right" }}>
+        {hasVideo && (
+          <button className="btn btn-soft btn-sm" title={tr("ins.addTitle")} onClick={() => void pickInsert()}>
+            <Clapperboard size={14} />
+            {tr("ins.add")}
+          </button>
+        )}
+        {firstAudio && !hasSelection && (
+          <button className="btn btn-soft btn-sm" title={tr("aud.addTitle")} onClick={() => void pickAudioClip()}>
+            <Music2 size={14} />
+            {tr("aud.add")}
+          </button>
+        )}
+        <span className="mono faint" style={{ fontSize: 12, minWidth: 80, textAlign: "right" }}>
           {hover !== null ? fmt(hover) : ""}
         </span>
         <button className="icon-btn sm" title={tr("tl.zoomOut")} onClick={() => zoomAt(1 / 1.6)}>
@@ -235,6 +257,16 @@ export default function Timeline() {
         <div style={{ display: "grid", gridTemplateColumns: `${HEAD_W}px minmax(0, 1fr)` }}>
           <div className="tl-heads">
             <div className="tl-ruler-head">{formatTime(view.start, media.duration >= 3600, 1)}</div>
+            {hasInserts && (
+              <div className="track-head insert">
+                <div className="ic">
+                  <Clapperboard size={14} />
+                </div>
+                <div className="info">
+                  <div className="t1">{tr("ins.lane")}</div>
+                </div>
+              </div>
+            )}
             {tracks.map((x) => (
               <TrackHead
                 key={x.id}
@@ -261,8 +293,9 @@ export default function Timeline() {
             onPointerLeave={() => setHover(null)}
           >
             <Ruler view={view} width={width} duration={media.duration} />
+            {hasInserts && <InsertLane view={view} />}
             {tracks.map((x) => (
-              <Lane key={x.id} track={x} view={view} width={width} duration={media.duration} setTip={setTip} />
+              <Lane key={x.id} track={x} view={view} width={width} duration={media.duration} setTip={setTip} timeAt={timeAt} />
             ))}
             <div className="lane add-track-lane" />
             <FragmentOverlays view={view} width={width} timeAt={timeAt} setTip={setTip} />
@@ -345,9 +378,10 @@ interface LaneProps {
   width: number;
   duration: number;
   setTip: (t: { x: number; y: number; text: string } | null) => void;
+  timeAt: (clientX: number) => number;
 }
 
-const Lane = memo(function Lane({ track, view, width, duration, setTip }: LaneProps) {
+const Lane = memo(function Lane({ track, view, width, duration, setTip, timeAt }: LaneProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   const colors = useColors();
   const wave = useStore((s) => (track.kind === "audio" ? s.waveforms[wfKey(track.filePath, track.streamIndex)] : undefined));
@@ -360,7 +394,7 @@ const Lane = memo(function Lane({ track, view, width, duration, setTip }: LanePr
     if (!ctx) return;
     const w = c.clientWidth;
     const h = c.clientHeight;
-    if (track.kind === "audio" && wave) drawWave(ctx, w, h, view, track, wave, track.enabled ? colors.wave : colors.waveOff);
+    if (track.kind === "audio" && wave) drawWave(ctx, w, h, view, track.source === "external" ? track.offset : 0, wave, track.enabled ? colors.wave : colors.waveOff);
     if (keyframes) {
       const times = keyframes.status === "ready" ? keyframes.times : keyframes.partial;
       drawKeyframes(ctx, w, h, view, times, colors.kf);
@@ -373,6 +407,7 @@ const Lane = memo(function Lane({ track, view, width, duration, setTip }: LanePr
   const left = barStart * view.pps;
   const barW = Math.max(2, barLen * view.pps);
 
+  const tr = useT();
   const onBarDown = (e: React.PointerEvent) => {
     if (track.source !== "external" || e.button !== 0) return;
     e.stopPropagation();
@@ -394,45 +429,40 @@ const Lane = memo(function Lane({ track, view, width, duration, setTip }: LanePr
       updateTrack(track.id, { offset: next }, false);
       setTip({ x: ev.clientX, y: ev.clientY, text: `${next >= 0 ? "+" : ""}${Math.round(next * 1000)} ms` });
     };
-    const up = (ev: PointerEvent) => {
+    const up = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
       setTip(null);
-      if (!moved) {
-        // A plain click seeks like elsewhere on the lane.
-        const lanes = el.closest(".tl-lanes") as HTMLElement;
-        const r = lanes.getBoundingClientRect();
-        const s = get();
-        engine.seek(s.view.start + (ev.clientX - r.left) / s.view.pps);
-      }
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
   };
 
   return (
-    <div className={`lane ${track.kind} ${track.enabled ? "" : "disabled"}`}>
-      <div
-        className={`lane-bar ${track.kind} ${track.source === "external" ? "ext" : ""}`}
-        style={{ left, width: barW }}
-        onPointerDown={onBarDown}
-      />
+    <div
+      className={`lane ${track.kind} ${track.enabled ? "" : "disabled"}`}
+      onPointerDown={track.kind === "audio" ? (e) => startAudioSelection(e, track, timeAt) : undefined}
+    >
+      <div className={`lane-bar ${track.kind}`} style={{ left, width: barW }} />
       <canvas ref={ref} />
+      {track.kind === "audio" && <AudioRegions track={track} view={view} width={width} />}
+      {track.source === "external" && (
+        <div className="offset-grip" title={tr("aud.offsetGrip")} style={{ left, width: barW }} onPointerDown={onBarDown} />
+      )}
     </div>
   );
 });
 
-function drawWave(
+export function drawWave(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   view: { start: number; pps: number },
-  track: Track,
+  off: number,
   wave: Waveform,
   color: string,
 ) {
   if (!wave.pps || wave.length === 0) return;
-  const off = track.source === "external" ? track.offset : 0;
   const mid = h / 2;
   const maxH = h - 12;
   ctx.fillStyle = color;

@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import type {
+  AudioEdit,
+  VideoInsert,
   AppInfo,
   AudioPrep,
   ExportSettings,
@@ -20,6 +22,8 @@ interface Snapshot {
   tracks: Track[];
   fragments: Fragment[];
   activeId: string | null;
+  inserts: VideoInsert[];
+  audioEdits: AudioEdit[];
 }
 
 export interface State {
@@ -32,6 +36,15 @@ export interface State {
   tracks: Track[];
   fragments: Fragment[];
   activeId: string | null;
+
+  inserts: VideoInsert[];
+  audioEdits: AudioEdit[];
+  /** Keyframes and preview URL of insert files, by file|stream. */
+  insertFiles: Record<string, { kfs: number[]; url: string | null }>;
+  /** Selected range on an audio track. */
+  audioSel: { trackId: string; start: number; end: number } | null;
+  /** Selected insert or audio edit. */
+  activeEdit: string | null;
 
   keyframes: KeyframeState;
   waveforms: Record<string, Waveform>;
@@ -76,6 +89,11 @@ export const initialMediaState = (): Partial<State> => ({
   tracks: [],
   fragments: [],
   activeId: null,
+  inserts: [],
+  audioEdits: [],
+  insertFiles: {},
+  audioSel: null,
+  activeEdit: null,
   keyframes: emptyKeyframes,
   waveforms: {},
   preview: { status: "idle", mode: "direct", progress: 0, url: null },
@@ -102,6 +120,11 @@ export const useStore = create<State>(() => ({
   tracks: [],
   fragments: [],
   activeId: null,
+  inserts: [],
+  audioEdits: [],
+  insertFiles: {},
+  audioSel: null,
+  activeEdit: null,
 
   keyframes: emptyKeyframes,
   waveforms: {},
@@ -148,7 +171,13 @@ export const set = useStore.setState;
 
 function snapshot(): Snapshot {
   const s = get();
-  return { tracks: s.tracks, fragments: s.fragments, activeId: s.activeId };
+  return {
+    tracks: s.tracks,
+    fragments: s.fragments,
+    activeId: s.activeId,
+    inserts: s.inserts,
+    audioEdits: s.audioEdits,
+  };
 }
 
 /** Records the current state so the next change can be undone. */
@@ -158,7 +187,7 @@ export function checkpoint() {
 }
 
 /** Applies an edit with an undo checkpoint. */
-export function commit(patch: Partial<Pick<State, "tracks" | "fragments" | "activeId">>) {
+export function commit(patch: Partial<Pick<State, "tracks" | "fragments" | "activeId" | "inserts" | "audioEdits">>) {
   checkpoint();
   set(patch);
 }
@@ -170,6 +199,10 @@ function restore(snap: Snapshot) {
     tracks: snap.tracks.map((t) => (audible.has(t.id) ? { ...t, audible: audible.get(t.id)! } : t)),
     fragments: snap.fragments,
     activeId: snap.activeId,
+    inserts: snap.inserts,
+    audioEdits: snap.audioEdits,
+    audioSel: null,
+    activeEdit: null,
     dirty: true,
   });
 }

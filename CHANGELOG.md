@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 — 2026-12-23
+
+- Insert parts of other videos over the main one, still by stream copy. The insert must match the main video's codec, resolution and pixel format.
+- Edit audio in parts: drag across an audio track to select a range, then delete its sound or put sound from another file there. Only the added sound or silence is encoded, the rest is copied.
+- Whole-video export when only inserts or audio edits were made.
+- Stricter flat design, light and dark.
+
 ## 1.0.0 — 2026-10-10
 
 First public release.

@@ -22,6 +22,7 @@ export default function FragmentsPanel() {
   const fragments = useStore((s) => s.fragments);
   const activeId = useStore((s) => s.activeId);
   useStore((s) => s.keyframes); // re-render warnings when keyframes arrive
+  const edited = useStore((s) => s.inserts.length + s.audioEdits.length > 0);
   const list = sortedFragments(fragments);
   const complete = list.filter((f) => f.end !== null);
   const total = complete.reduce((a, f) => a + (f.end! - f.start), 0);
@@ -83,11 +84,11 @@ export default function FragmentsPanel() {
         </div>
         <button
           className="btn btn-primary btn-lg btn-block"
-          disabled={complete.length === 0}
+          disabled={complete.length === 0 && !edited}
           onClick={() => set({ exportOpen: true })}
         >
           <Upload size={18} />
-          {complete.length > 0 ? tr("frag.exportN", { n: complete.length }) : tr("frag.export")}
+          {complete.length > 0 ? tr("frag.exportN", { n: complete.length }) : edited ? tr("frag.exportAll") : tr("frag.export")}
         </button>
       </div>
     </section>

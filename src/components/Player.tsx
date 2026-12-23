@@ -26,6 +26,7 @@ import { Progress } from "./ui";
 export default function Player() {
   const tr = useT();
   const ref = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const media = useStore((s) => s.media)!;
   const tracks = useStore((s) => s.tracks);
   const preview = useStore((s) => s.preview);
@@ -37,7 +38,11 @@ export default function Player() {
   useEffect(() => {
     const el = ref.current!;
     engine.attach(el);
-    return () => engine.detach(el);
+    engine.attachStage(stage.current);
+    return () => {
+      engine.attachStage(null);
+      engine.detach(el);
+    };
   }, []);
 
   const onKf = isVideo && keyframes.status !== "none" && isOnKeyframe(knownKeyframes(), currentTime);
@@ -47,6 +52,7 @@ export default function Player() {
     <section className="card player">
       <div className="screen">
         <video ref={ref} playsInline onClick={() => engine.toggle()} style={{ opacity: isVideo ? 1 : 0 }} />
+        <div ref={stage} className="stage" onClick={() => engine.toggle()} />
         {!isVideo && (
           <div className="audio-art">
             <div className="disc">

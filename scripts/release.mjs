@@ -46,7 +46,9 @@ writeFileSync(
 
 // Zip of the portable folder.
 const zip = join(release, `noEncodeEdit_${version}_x64_portable.zip`);
-execSync(`tar -a -c -f "${zip}" -C "${join(release, "portable")}" noEncodeEdit`, { stdio: "inherit" });
+// Windows' own tar: the one from Git Bash can't write zip files.
+const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+execSync(`"${tar}" -a -c -f "${zip}" -C "${join(release, "portable")}" noEncodeEdit`, { stdio: "inherit" });
 
 // Installer.
 const nsisDir = join(target, "bundle", "nsis");

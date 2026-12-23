@@ -17,6 +17,7 @@ export interface ExportTrackSpec {
   language?: string | null;
   title?: string | null;
   default: boolean;
+  edits?: { start: number; end: number; clip: { input: number; streamIndex: number; srcIn: number } | null }[];
 }
 
 export interface ExportFragmentSpec {
@@ -37,6 +38,7 @@ export interface ExportSpec {
   seekPreroll?: number;
   genpts?: boolean;
   combinedSeek?: boolean;
+  inserts?: { input: number; streamIndex: number; start: number; end: number; srcIn: number }[];
 }
 
 export interface CompatResult {

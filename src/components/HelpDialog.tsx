@@ -57,7 +57,8 @@ export default function HelpDialog() {
       <div className="note" style={{ marginTop: 18 }}>
         <Info size={15} />
         <div>
-          <div>{tr("help.drag")}</div>
+          <div>{tr("help.audio")}</div>
+          <div style={{ marginTop: 6 }}>{tr("help.drag")}</div>
           <div style={{ marginTop: 6 }}>{tr("help.kfNote")}</div>
         </div>
       </div>

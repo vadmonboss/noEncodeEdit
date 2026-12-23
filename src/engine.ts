@@ -20,6 +20,10 @@ interface Follower {
 class Engine {
   master: HTMLVideoElement | null = null;
   private followers = new Map<string, Follower>();
+  /** Inserts shown over the master, and added pieces of audio. */
+  private overlays = new Map<string, HTMLVideoElement>();
+  private clips = new Map<string, Follower>();
+  private stage: HTMLElement | null = null;
   private raf = 0;
   private stopAt: number | null = null;
   private nativeTrackId: string | null = null;
@@ -53,6 +57,13 @@ class Engine {
     this.applyMasterSettings();
   }
 
+  /** Element that holds the <video>s of inserts. */
+  attachStage(el: HTMLElement | null) {
+    this.stage = el;
+    if (el) this.updateRouting();
+    else this.overlays.clear();
+  }
+
   detach(el: HTMLVideoElement) {
     if (this.master !== el) return;
     el.removeEventListener("play", this.onPlay);
@@ -68,6 +79,10 @@ class Engine {
     cancelAnimationFrame(this.raf);
     for (const f of this.followers.values()) this.dropFollower(f);
     this.followers.clear();
+    for (const f of this.clips.values()) this.dropFollower(f);
+    this.clips.clear();
+    for (const v of this.overlays.values()) v.remove();
+    this.overlays.clear();
     const m = this.master;
     if (m) {
       m.pause();
@@ -199,8 +214,51 @@ class Engine {
     if (!m) return;
     const native = s.tracks.find((t) => t.id === this.nativeTrackId);
     m.volume = s.volume;
-    m.muted = s.muted || !native || !native.audible;
+    m.muted = s.muted || !native || !native.audible || this.edited(native.id, m.currentTime);
     if (m.playbackRate !== s.rate) m.playbackRate = s.rate;
+  }
+
+  /** Is this moment of the track removed or replaced? */
+  private edited(trackId: string, now: number) {
+    return get().audioEdits.some((e) => e.trackId === trackId && now >= e.start && now < e.end);
+  }
+
+  private updateEdits() {
+    const s = get();
+    for (const [id, v] of this.overlays) {
+      if (s.inserts.some((x) => x.id === id)) continue;
+      v.remove();
+      this.overlays.delete(id);
+    }
+    for (const ins of s.inserts) {
+      const url = s.insertFiles[wfKey(ins.filePath, ins.streamIndex)]?.url;
+      if (!url || !this.stage || this.overlays.has(ins.id)) continue;
+      const v = document.createElement("video");
+      v.muted = true;
+      v.preload = "auto";
+      v.playsInline = true;
+      v.src = url;
+      v.hidden = true;
+      this.stage.appendChild(v);
+      this.overlays.set(ins.id, v);
+    }
+    const want = new Map<string, string>();
+    for (const e of s.audioEdits) {
+      if (!e.clip || !s.tracks.find((x) => x.id === e.trackId)?.audible) continue;
+      const url = s.audioPrep[wfKey(e.clip.filePath, e.clip.streamIndex)]?.url;
+      if (url) want.set(e.id, url);
+    }
+    for (const [id, f] of this.clips) {
+      if (want.get(id) === f.url) continue;
+      this.dropFollower(f);
+      this.clips.delete(id);
+    }
+    for (const [id, url] of want) {
+      if (this.clips.has(id)) continue;
+      const el = new Audio(url);
+      el.preload = "auto";
+      this.clips.set(id, { el, url });
+    }
   }
 
   /** Re-evaluates which elements play which tracks. */
@@ -231,6 +289,7 @@ class Engine {
       el.src = url;
       this.followers.set(id, { el, url });
     }
+    this.updateEdits();
     this.syncFollowers(true);
   }
 
@@ -250,34 +309,57 @@ class Engine {
       if (!t) continue;
       const el = f.el;
       el.volume = s.volume;
-      el.muted = s.muted;
-      const target = now - (t.source === "external" ? t.offset : 0);
-      const dur = isFinite(el.duration) ? el.duration : Infinity;
-      if (target < 0 || target >= dur) {
-        if (!el.paused) el.pause();
-        if (target < 0 && el.currentTime !== 0) el.currentTime = 0;
-        continue;
-      }
-      if (playing) {
-        if (el.paused) {
-          el.currentTime = target;
-          el.playbackRate = s.rate;
-          void el.play().catch(() => {});
-          continue;
-        }
-        const diff = target - el.currentTime;
-        if (Math.abs(diff) > 0.25) {
-          el.currentTime = target;
-          el.playbackRate = s.rate;
-        } else if (Math.abs(diff) > 0.03) {
-          el.playbackRate = s.rate * (diff > 0 ? 1.04 : 0.96);
-        } else if (el.playbackRate !== s.rate) {
-          el.playbackRate = s.rate;
-        }
-      } else {
-        if (!el.paused) el.pause();
-        if (force || Math.abs(el.currentTime - target) > 0.04) el.currentTime = target;
-      }
+      el.muted = s.muted || this.edited(id, now);
+      this.follow(el, now - (t.source === "external" ? t.offset : 0), playing, force);
+    }
+    this.applyMasterSettings();
+    for (const e of s.audioEdits) {
+      const f = this.clips.get(e.id);
+      if (!f || !e.clip) continue;
+      f.el.volume = s.volume;
+      f.el.muted = s.muted;
+      const on = now >= e.start && now < e.end;
+      this.follow(f.el, e.clip.srcIn + (on ? now - e.start : 0), playing && on, force);
+    }
+    for (const ins of s.inserts) {
+      const v = this.overlays.get(ins.id);
+      if (!v) continue;
+      const on = now >= ins.start && now < ins.end;
+      // Off screen it waits on its first frame, so it can start instantly.
+      this.follow(v, ins.srcIn + (on ? now - ins.start : 0), playing && on, force);
+      if (v.hidden === on) v.hidden = !on;
+    }
+  }
+
+  /** Keeps a secondary element at `target` with soft drift correction. */
+  private follow(el: HTMLMediaElement, target: number, playing: boolean, force: boolean) {
+    const rate = get().rate;
+    const dur = isFinite(el.duration) ? el.duration : Infinity;
+    if (target < 0 || target >= dur) {
+      if (!el.paused) el.pause();
+      if (target < 0 && el.currentTime !== 0) el.currentTime = 0;
+      return;
+    }
+    if (!playing) {
+      if (!el.paused) el.pause();
+      const diff = Math.abs(el.currentTime - target);
+      if (diff > 0.04 || (force && diff > 0.001)) el.currentTime = target;
+      return;
+    }
+    if (el.paused) {
+      if (Math.abs(el.currentTime - target) > 0.02) el.currentTime = target;
+      el.playbackRate = rate;
+      void el.play().catch(() => {});
+      return;
+    }
+    const diff = target - el.currentTime;
+    if (Math.abs(diff) > 0.25) {
+      el.currentTime = target;
+      el.playbackRate = rate;
+    } else if (Math.abs(diff) > 0.03) {
+      el.playbackRate = rate * (diff > 0 ? 1.04 : 0.96);
+    } else if (el.playbackRate !== rate) {
+      el.playbackRate = rate;
     }
   }
 
@@ -323,7 +405,14 @@ export const engine = new Engine();
 
 // Keep elements in sync with monitoring-related state.
 useStore.subscribe((s, prev) => {
-  if (s.tracks !== prev.tracks || s.audioPrep !== prev.audioPrep || s.preview !== prev.preview) {
+  if (
+    s.inserts !== prev.inserts ||
+    s.audioEdits !== prev.audioEdits ||
+    s.insertFiles !== prev.insertFiles ||
+    s.tracks !== prev.tracks ||
+    s.audioPrep !== prev.audioPrep ||
+    s.preview !== prev.preview
+  ) {
     engine.updateRouting();
   } else if (s.volume !== prev.volume || s.muted !== prev.muted || s.rate !== prev.rate) {
     engine.updateRouting();

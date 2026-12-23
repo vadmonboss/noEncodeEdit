@@ -20,8 +20,9 @@ import {
   tracksFromMedia,
 } from "./lib/media";
 import { keyframeAtOrBefore, mergeSorted, nearest } from "./lib/keyframes";
-import type { AudioPrep, Fragment, MediaFile, Track } from "./lib/types";
+import type { AudioEdit, AudioPrep, Fragment, MediaFile, Track, VideoInsert } from "./lib/types";
 import { engine } from "./engine";
+import { addInsert, addAudioClip, prepareClip, prepareInsertFile } from "./edits";
 import { t } from "./i18n";
 import {
   checkpoint,
@@ -250,13 +251,30 @@ async function scanKeyframes(gen: number) {
 /** Keyframe list usable right now (full scan or local lookups so far). */
 export function knownKeyframes(): ArrayLike<number> {
   const k = get().keyframes;
-  return k.status === "ready" ? k.times : k.partial;
+  return withInserts(k.status === "ready" ? k.times : k.partial);
+}
+
+let kfMemo: { times: ArrayLike<number>; inserts: VideoInsert[]; files: object; out: ArrayLike<number> } | null = null;
+
+/** Keyframes of the picture as edited: inserts bring their own. */
+function withInserts(times: ArrayLike<number>): ArrayLike<number> {
+  const { inserts, insertFiles } = get();
+  if (inserts.length === 0) return times;
+  if (kfMemo?.times === times && kfMemo.inserts === inserts && kfMemo.files === insertFiles) return kfMemo.out;
+  const own = Array.from(times).filter((x) => !inserts.some((i) => x > i.start - 0.001 && x < i.end - 0.001));
+  const added = inserts.flatMap((i) =>
+    (insertFiles[wfKey(i.filePath, i.streamIndex)]?.kfs ?? [])
+      .map((k) => i.start + k - i.srcIn)
+      .filter((x) => x > i.start - 0.001 && x < i.end - 0.05),
+  );
+  kfMemo = { times, inserts, files: insertFiles, out: mergeSorted(own, added) };
+  return kfMemo.out;
 }
 
 /** Makes sure keyframes around `time` are known (fast local lookup). */
 async function ensureKeyframesNear(time: number): Promise<ArrayLike<number>> {
   const s = get();
-  if (s.keyframes.status === "ready") return s.keyframes.times;
+  if (s.keyframes.status === "ready") return knownKeyframes();
   const video = primaryVideo(s.tracks);
   if (!s.media || !video) return [];
   try {
@@ -264,7 +282,7 @@ async function ensureKeyframesNear(time: number): Promise<ArrayLike<number>> {
     const rel = abs.map((x) => Math.max(0, x - s.media!.startTime));
     const merged = mergeSorted(get().keyframes.partial, rel);
     if (get().keyframes.status !== "ready") set({ keyframes: { ...get().keyframes, partial: merged } });
-    return get().keyframes.status === "ready" ? get().keyframes.times : merged;
+    return knownKeyframes();
   } catch {
     return knownKeyframes();
   }
@@ -489,7 +507,7 @@ export function removeTrack(id: string) {
   const tracks = s.tracks
     .filter((x) => x.id !== id)
     .map((x) => (x.id === tr.replacesId ? { ...x, enabled: true } : x));
-  commit({ tracks });
+  commit({ tracks, audioEdits: s.audioEdits.filter((e) => e.trackId !== id) });
 }
 
 export function moveTrack(id: string, dir: -1 | 1) {
@@ -600,7 +618,7 @@ export function deleteFragment(id?: string) {
 }
 
 export function selectFragment(id: string | null, seekTo?: "start" | "end") {
-  set({ activeId: id });
+  set({ activeId: id, activeEdit: null, audioSel: null });
   const f = get().fragments.find((x) => x.id === id);
   if (f && seekTo) engine.seek(seekTo === "start" ? f.start : (f.end ?? f.start));
 }
@@ -699,6 +717,8 @@ interface ProjectFile {
     replacesStream?: number;
   }>;
   fragments: Array<{ start: number; end: number | null; label: string }>;
+  inserts?: Omit<VideoInsert, "id">[];
+  audioEdits?: (Omit<AudioEdit, "id" | "trackId"> & { track: number })[];
   export: { dir: string; container: string; template: string; mergeTemplate: string; mode: string; faststart: boolean };
 }
 
@@ -731,6 +751,8 @@ export async function saveProject(saveAs = false) {
       replacesStream: x.replacesId ? byId.get(x.replacesId)?.streamIndex : undefined,
     })),
     fragments: sortedFragments(s.fragments).map((f) => ({ start: f.start, end: f.end, label: f.label })),
+    inserts: s.inserts.map(({ id: _, ...x }) => x),
+    audioEdits: s.audioEdits.map(({ id: _, trackId, ...x }) => ({ ...x, track: s.tracks.findIndex((y) => y.id === trackId) })),
     export: { ...s.exportSettings },
   };
   try {
@@ -767,7 +789,13 @@ export async function openProject(path: string) {
 
   // Externals first (probe), then rebuild the track list in saved order.
   const externals = data.tracks.filter((x) => x.source === "external");
-  const paths = [...new Set(externals.map((x) => x.filePath))];
+  const paths = [
+    ...new Set([
+      ...externals.map((x) => x.filePath),
+      ...(data.inserts ?? []).map((x) => x.filePath),
+      ...(data.audioEdits ?? []).flatMap((x) => (x.clip ? [x.clip.filePath] : [])),
+    ]),
+  ];
   const existing = await api.pathsExist(paths);
   const files: Record<string, MediaFile> = {};
   for (let i = 0; i < paths.length; i++) {
@@ -786,12 +814,14 @@ export async function openProject(path: string) {
   const mainByStream = new Map(s.tracks.map((x) => [x.streamIndex, x]));
   const rebuilt: Track[] = [];
   const used = new Set<string>();
-  for (const pt of data.tracks) {
+  const idByIndex = new Map<number, string>();
+  for (const [index, pt] of data.tracks.entries()) {
     if (pt.source === "main") {
       const tr = mainByStream.get(pt.streamIndex);
       if (!tr) continue;
       rebuilt.push({ ...tr, enabled: pt.enabled, audible: pt.audible, language: pt.language, title: pt.title });
       used.add(tr.id);
+      idByIndex.set(index, tr.id);
     } else {
       const file = files[pt.filePath];
       const st = file?.streams.find((x) => x.index === pt.streamIndex);
@@ -802,13 +832,21 @@ export async function openProject(path: string) {
       Object.assign(tr, { enabled: pt.enabled, audible: pt.audible, offset: pt.offset, language: pt.language, title: pt.title });
       if (pt.replacesStream !== undefined) tr.replacesId = mainByStream.get(pt.replacesStream)?.id;
       rebuilt.push(tr);
+      idByIndex.set(index, tr.id);
     }
   }
   for (const tr of s.tracks) if (!used.has(tr.id)) rebuilt.push(tr);
 
   const fragments: Fragment[] = data.fragments.map((f) => ({ id: newFragmentId(), start: f.start, end: f.end, label: f.label ?? "" }));
+  const audioEdits = (data.audioEdits ?? []).flatMap(({ track, ...x }, i) => {
+    const trackId = idByIndex.get(track);
+    return trackId && (!x.clip || files[x.clip.filePath]) ? [{ ...x, id: `a${i}p`, trackId }] : [];
+  });
+  const inserts = (data.inserts ?? []).filter((x) => files[x.filePath]).map((x, i) => ({ ...x, id: `v${i}p` }));
   set({
     externals: files,
+    inserts,
+    audioEdits,
     tracks: rebuilt,
     fragments,
     activeId: fragments[0]?.id ?? null,
@@ -819,6 +857,8 @@ export async function openProject(path: string) {
     future: [],
   });
   for (const tr of rebuilt) if (tr.kind === "audio") ensureWaveform(tr);
+  for (const e of audioEdits) if (e.clip) prepareClip(e.clip);
+  for (const i of inserts) void prepareInsertFile(i.filePath, i.streamIndex);
   updateTitle();
 }
 
@@ -903,7 +943,7 @@ export { checkpoint };
 if (import.meta.env.DEV) {
   void import("./engine").then(({ engine: eng }) => {
     (window as unknown as Record<string, unknown>).__nee = {
-      get, set, openMedia, openProject, addExternalAudio, markIn, markOut, engine: eng, saveProject, api,
+      get, set, openMedia, openProject, addExternalAudio, markIn, markOut, engine: eng, saveProject, api, addInsert, addAudioClip,
     };
   });
 }
