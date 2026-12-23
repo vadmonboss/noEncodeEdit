@@ -1,3 +1,4 @@
+mod compose;
 mod ff;
 mod media_server;
 

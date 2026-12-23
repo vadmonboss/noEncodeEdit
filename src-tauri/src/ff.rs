@@ -245,7 +245,7 @@ fn signed_secs(v: f64) -> String {
 }
 
 /// Parses `out_time_us=` / `out_time_ms=` (both are microseconds) from `-progress`.
-fn progress_time(line: &str) -> Option<f64> {
+pub fn progress_time(line: &str) -> Option<f64> {
     let v = line
         .strip_prefix("out_time_us=")
         .or_else(|| line.strip_prefix("out_time_ms="))?;
@@ -582,6 +582,9 @@ pub struct TrackSpec {
     pub title: Option<String>,
     #[serde(default)]
     pub default: bool,
+    /// Removed or replaced regions (audio tracks).
+    #[serde(default)]
+    pub edits: Vec<crate::compose::AudioEditSpec>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -626,6 +629,9 @@ pub struct ExportSpec {
     /// on input and let ffmpeg pick the keyframe by timestamp (output `-ss`).
     #[serde(default)]
     pub combined_seek: bool,
+    /// Other videos laid over the main picture.
+    #[serde(default)]
+    pub inserts: Vec<crate::compose::InsertSpec>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -784,16 +790,22 @@ pub fn export(
             cleanup(&tmp_dir);
             return Err("Пустой путь вывода / Empty output path".into());
         }
-        let args = fragment_args(spec, frag, &out, true);
-        let mut cmd = command(&paths.ffmpeg);
-        cmd.args(&args);
         let len = lengths[i];
-        let res = run_lines(job, cmd, |line| {
-            if let Some(t) = progress_time(line) {
-                let f = (t / len).clamp(0.0, 1.0);
-                on_progress(ExportProgress { index: i, fraction: f, overall: ((done + f * len) / total).clamp(0.0, 1.0) });
-            }
-        });
+        let mut report = |f: f64| {
+            on_progress(ExportProgress { index: i, fraction: f, overall: ((done + f * len) / total).clamp(0.0, 1.0) });
+        };
+        let res = if crate::compose::needed(spec, frag) {
+            crate::compose::export_fragment(paths, job, spec, frag, &out, &mut report)
+        } else {
+            let mut cmd = command(&paths.ffmpeg);
+            cmd.args(fragment_args(spec, frag, &out, true));
+            run_lines(job, cmd, |line| {
+                if let Some(t) = progress_time(line) {
+                    report((t / len).clamp(0.0, 1.0));
+                }
+            })
+            .map(|_| ())
+        };
         if let Err(e) = res {
             if tmp_dir.is_none() {
                 let _ = std::fs::remove_file(&out);
